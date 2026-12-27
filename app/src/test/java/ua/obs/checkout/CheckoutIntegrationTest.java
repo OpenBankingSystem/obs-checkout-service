@@ -207,7 +207,7 @@ class CheckoutIntegrationTest {
     @Test void keepsACardOnlyWithPermissionAndChargesItLater(CapturedOutput output) throws Exception {
         var customer = order().toBuilder().setCustomerId("client-7").build(); var page = page(acquiring().openCheckout(customer));
         assertThat(state(page).path("customer").booleanValue()).isTrue(); assertThat(state(page).path("cards").isEmpty()).isTrue();
-        ok(pay(page, VISA)); assertThat(cards("client-7")).as("not asked, not kept").isEmpty();
+        ok(post(page + "/card", form(VISA, "12/28", CVV).replaceAll("\"save\":false,|,\"save\":false", ""), null)); assertThat(cards("client-7")).as("not asked, not kept").isEmpty();
         assertThat(error(post(page(acquiring().openCheckout(order())) + "/card", form(VISA, "12/28", CVV, true), null))).as("nobody to keep it for").isEqualTo("400 CUSTOMER_REQUIRED");
 
         var second = page(acquiring().openCheckout(customer(false))); ok(post(second + "/card", form(VISA, "12/28", CVV, true), null));

@@ -26,8 +26,8 @@ import ua.obs.checkout.domain.*;
 class CheckoutController {
     private static final String COOKIE = "__Secure-obs-card";
     record BrowserForm(String language, int colorDepth, int screenWidth, int screenHeight, int timeZoneOffset) { }
-    /** expiry is MM/YY. Never printed: Spring may write a request body to its debug log. */
-    record CardForm(String number, String expiry, String cvv, boolean save, BrowserForm browser) { @Override public String toString() { return "CardForm"; } }
+    /** expiry is MM/YY. save is absent in a page opened before cards could be saved. Never printed: Spring may write a request body to its debug log. */
+    record CardForm(String number, String expiry, String cvv, Boolean save, BrowserForm browser) { @Override public String toString() { return "CardForm"; } }
     record SavedForm(UUID cardId, boolean consent, BrowserForm browser) { }
     /** token: what the wallet gave to the page, untouched. */
     record WalletForm(CardHost.Wallet wallet, String token, BrowserForm browser) { @Override public String toString() { return "WalletForm"; } }
@@ -66,7 +66,7 @@ class CheckoutController {
 
     @PostMapping(path = "/card", consumes = MediaType.APPLICATION_JSON_VALUE)
     ResponseEntity<State> card(@PathVariable String token, @RequestBody CardForm form, HttpServletRequest request) {
-        return answer(token, checkouts.pay(token, new Card(form.number(), expiry(form.expiry()), form.cvv()), form.save(), browser(form.browser(), request)));
+        return answer(token, checkouts.pay(token, new Card(form.number(), expiry(form.expiry()), form.cvv()), Boolean.TRUE.equals(form.save()), browser(form.browser(), request)));
     }
     @PostMapping(path = "/saved", consumes = MediaType.APPLICATION_JSON_VALUE)
     ResponseEntity<State> saved(@PathVariable String token, @RequestBody SavedForm form, HttpServletRequest request) {
