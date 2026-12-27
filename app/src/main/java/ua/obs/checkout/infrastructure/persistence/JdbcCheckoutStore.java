@@ -1,0 +1,106 @@
+package ua.obs.checkout.infrastructure.persistence;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.*;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import ua.obs.checkout.application.CheckoutStore;
+import ua.obs.checkout.domain.*;
+
+@Repository
+@Transactional(propagation = Propagation.MANDATORY)
+class JdbcCheckoutStore implements CheckoutStore {
+    private static final String SESSION = """
+            SELECT session_id, payment_id, processing_merchant_id, merchant_name, mcc, merchant_url, order_id, amount_minor, currency, description, return_url, expires_at, state, version, customer_id, kind FROM checkout.sessions\s""";
+    private static final String ATTEMPT = """
+            SELECT attempt_id, session_id, state, masked_number, scheme, sealed, transaction_id, acs_url, creq, secure_version, secure_status, secure_eci, authorization_code, rrn, decline_code, created_at, due_at, method_url, method_data, save_card, saved_card_id
+            FROM checkout.attempts\s""";
+    private final JdbcClient sql;
+    JdbcCheckoutStore(JdbcClient sql) { this.sql = sql; }
+
+    @Override public boolean insert(Order o, String fingerprint, String linkHash) {
+        return sql.sql("""
+                INSERT INTO checkout.sessions (payment_id, fingerprint, link_hash, processing_merchant_id, merchant_name, mcc, merchant_url, order_id, amount_minor, currency, description, return_url, expires_at, state, customer_id, kind)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?) ON CONFLICT DO NOTHING""").params(Arrays.asList(o.paymentId(), fingerprint, linkHash, o.processingMerchantId(), o.merchantName(), o.mcc(), o.merchantUrl(), o.orderId(),
+                o.amountMinor(), o.currency(), o.description(), o.returnUrl(), Timestamp.from(o.expiresAt()), o.customerId(), o.kind().name())).update() == 1;
+    }
+    @Override public Optional<Session> byPayment(UUID paymentId, String fingerprint) { return session("WHERE payment_id = ? AND fingerprint = ?", paymentId, fingerprint); }
+    @Override public Optional<Session> byLink(String linkHash) { return session("WHERE link_hash = ?", linkHash); }
+    @Override public Optional<Session> find(UUID id) { return session("WHERE session_id = ?", id); }
+    @Override public Optional<Session> lock(UUID id) { return session("WHERE session_id = ? FOR UPDATE", id); }
+    private Optional<Session> session(String where, Object... params) { return sql.sql(SESSION + where).params(params).query(JdbcCheckoutStore::session).optional(); }
+    @Override public void update(Session session) { sql.sql("UPDATE checkout.sessions SET state = ?, version = ? WHERE session_id = ?").params(session.state().name(), session.version(), session.id()).update(); }
+
+    @Override public Attempt insert(Attempt a) {
+        var id = sql.sql("INSERT INTO checkout.attempts (session_id, state, masked_number, scheme, created_at, due_at, save_card, saved_card_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING attempt_id")
+                .params(Arrays.asList(a.sessionId(), a.state().name(), a.maskedNumber(), a.scheme(), Timestamp.from(a.createdAt()), Timestamp.from(a.dueAt()), a.save(), a.savedCardId())).query(UUID.class).single();
+        return attempt(id).orElseThrow();
+    }
+    @Override public void update(Attempt a) {
+        var method = a.method() == null ? new Attempt.Method(null, null, null) : a.method();
+        var challenge = a.challenge() == null ? new Attempt.Challenge(null, null, null) : a.challenge(); var secure = a.secure() == null ? new Attempt.Secure(null, null, null) : a.secure();
+        sql.sql("""
+                UPDATE checkout.attempts SET state = ?, sealed = ?, transaction_id = ?, acs_url = ?, creq = ?, secure_version = ?, secure_status = ?, secure_eci = ?, authorization_code = ?, rrn = ?, decline_code = ?, due_at = ?, method_url = ?, method_data = ?
+                WHERE attempt_id = ?""").params(Arrays.asList(a.state().name(), a.sealed(), a.method() == null ? challenge.transactionId() : method.transactionId(), challenge.acsUrl(), challenge.creq(), secure.version(), secure.status(), secure.eci(), a.authorizationCode(), a.rrn(),
+                a.declineCode(), Timestamp.from(a.dueAt()), method.url(), method.data(), a.id())).update();
+    }
+    @Override public Optional<Attempt> attempt(UUID id) { return sql.sql(ATTEMPT + "WHERE attempt_id = ?").param(id).query(JdbcCheckoutStore::attempt).optional(); }
+    @Override public Optional<Attempt> latest(UUID sessionId) { return sql.sql(ATTEMPT + "WHERE session_id = ? ORDER BY attempt_id DESC LIMIT 1").param(sessionId).query(JdbcCheckoutStore::attempt).optional(); }
+    @Override public int attempts(UUID sessionId) { return sql.sql("SELECT count(*) FROM checkout.attempts WHERE session_id = ?").param(sessionId).query(Integer.class).single(); }
+    @Override public List<Attempt> due(Instant now, int limit) {
+        return sql.sql(ATTEMPT + "WHERE state IN ('AUTHENTICATING','METHOD','CHALLENGE','AUTHORIZING') AND due_at <= ? ORDER BY due_at LIMIT ?").params(Timestamp.from(now), limit).query(JdbcCheckoutStore::attempt).list();
+    }
+
+    private static final String CARD = "SELECT card_id, processing_merchant_id, customer_id, token, token_hash, masked_number, scheme, expiry, consent_attempt_id, created_at FROM checkout.saved_cards ";
+    @Override public List<SavedCard> cards(String merchant, String customer) {
+        return sql.sql(CARD + "WHERE processing_merchant_id = ? AND customer_id = ? AND state = 'ACTIVE' ORDER BY created_at DESC, card_id").params(merchant, customer).query(JdbcCheckoutStore::card).list();
+    }
+    @Override public Optional<SavedCard> card(String merchant, String customer, UUID id) {
+        return sql.sql(CARD + "WHERE processing_merchant_id = ? AND customer_id = ? AND card_id = ? AND state = 'ACTIVE'").params(merchant, customer, id).query(JdbcCheckoutStore::card).optional();
+    }
+    @Override public void insert(SavedCard c) {
+        sql.sql("INSERT INTO checkout.saved_cards (card_id, processing_merchant_id, customer_id, token, token_hash, masked_number, scheme, expiry, consent_attempt_id, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?) ON CONFLICT DO NOTHING")
+                .params(Arrays.asList(c.id(), c.processingMerchantId(), c.customerId(), c.sealedToken(), c.tokenHash(), c.maskedNumber(), c.scheme(), c.expiry(), c.consentAttemptId(), Timestamp.from(c.createdAt()))).update();
+    }
+    @Override public void allow(UUID cardId, UUID attemptId) { sql.sql("UPDATE checkout.saved_cards SET consent_attempt_id = ? WHERE card_id = ? AND state = 'ACTIVE'").params(attemptId, cardId).update(); }
+    @Override public boolean delete(String merchant, String customer, UUID id) {
+        return sql.sql("UPDATE checkout.saved_cards SET state = 'DELETING' WHERE processing_merchant_id = ? AND customer_id = ? AND card_id = ? AND state = 'ACTIVE'").params(merchant, customer, id).update() == 1;
+    }
+    @Override public Optional<SavedCard> nextDeleted() { return sql.sql(CARD + "WHERE state = 'DELETING' ORDER BY random() LIMIT 1").query(JdbcCheckoutStore::card).optional(); }
+    @Override public void forgotten(UUID cardId) { sql.sql("UPDATE checkout.saved_cards SET state = 'DELETED', token = NULL WHERE card_id = ? AND state = 'DELETING'").param(cardId).update(); }
+    private static SavedCard card(ResultSet row, int n) throws SQLException {
+        return new SavedCard(row.getObject(1, UUID.class), row.getString(2), row.getString(3), row.getBytes(4), row.getString(5), row.getString(6), row.getString(7), row.getString(8), row.getObject(9, UUID.class), row.getTimestamp(10).toInstant());
+    }
+
+    @Override public void report(Session session, Attempt attempt, Instant now) {
+        sql.sql("INSERT INTO checkout.reports (session_id, version, attempt_id, state, occurred_at, available_at) VALUES (?, ?, ?, ?, ?, ?)").params(session.id(), session.version(), attempt.id(),
+                session.state() == Session.State.OPEN ? "DECLINED" : session.state().name(), Timestamp.from(now), Timestamp.from(now)).update();
+    }
+    @Override public Optional<Report> claimReport(Instant now, Instant leaseUntil) {
+        record Claimed(UUID session, long version, UUID attempt, String state, Instant at, int tries) { }
+        return sql.sql("""
+                UPDATE checkout.reports SET tries = tries + 1, available_at = ? WHERE (session_id, version) = (SELECT session_id, version FROM checkout.reports WHERE delivered_at IS NULL AND available_at <= ?
+                    ORDER BY available_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING session_id, version, attempt_id, state, occurred_at, tries""").params(Timestamp.from(leaseUntil), Timestamp.from(now))
+                .query((row, n) -> new Claimed(row.getObject(1, UUID.class), row.getLong(2), row.getObject(3, UUID.class), row.getString(4), row.getTimestamp(5).toInstant(), row.getInt(6))).optional()
+                .map(c -> new Report(find(c.session()).orElseThrow(), c.version(), c.state().equals("DECLINED") ? Session.State.OPEN : Session.State.valueOf(c.state()), attempt(c.attempt()).orElseThrow(), c.at(), c.tries()));
+    }
+    @Override public void delivered(Report report, Instant now) { sql.sql("UPDATE checkout.reports SET delivered_at = ? WHERE session_id = ? AND version = ?").params(Timestamp.from(now), report.session().id(), report.version()).update(); }
+    @Override public void retryReport(Report report, Instant when) {
+        sql.sql("UPDATE checkout.reports SET available_at = ? WHERE session_id = ? AND version = ? AND delivered_at IS NULL").params(Timestamp.from(when), report.session().id(), report.version()).update();
+    }
+
+    private static Session session(ResultSet row, int n) throws SQLException {
+        return new Session(row.getObject(1, UUID.class), new Order(row.getObject(2, UUID.class), row.getString(3), row.getString(4), row.getString(5), row.getString(6), row.getString(7), row.getLong(8), row.getString(9), row.getString(10),
+                row.getString(11), row.getTimestamp(12).toInstant(), row.getString(15), Order.Kind.valueOf(row.getString(16))), Session.State.valueOf(row.getString(13)), row.getLong(14));
+    }
+    private static Attempt attempt(ResultSet row, int n) throws SQLException {
+        return new Attempt(row.getObject(1, UUID.class), row.getObject(2, UUID.class), Attempt.State.valueOf(row.getString(3)), row.getString(4), row.getString(5), row.getBytes(6),
+                row.getString(18) == null ? null : new Attempt.Method(row.getString(7), row.getString(18), row.getString(19)), row.getString(8) == null ? null : new Attempt.Challenge(row.getString(7), row.getString(8), row.getString(9)), row.getString(11) == null ? null : new Attempt.Secure(row.getString(10), row.getString(11), row.getString(12)),
+                row.getString(13), row.getString(14), row.getString(15), row.getTimestamp(16).toInstant(), row.getTimestamp(17).toInstant(), row.getBoolean(20), row.getObject(21, UUID.class));
+    }
+}

@@ -1,0 +1,127 @@
+spring:
+  application:
+    name: obs-checkout-service
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: ${CHECKOUT_DB_URL}
+    username: ${CHECKOUT_DB_USERNAME}
+    password: ${CHECKOUT_DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 10
+      connection-timeout: 3000
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+      accept-float-as-int: false
+      fail-on-null-for-primitives: true
+  web:
+    resources:
+      add-mappings: false
+  flyway:
+    schemas: checkout
+    default-schema: checkout
+  grpc:
+    server:
+      port: ${CHECKOUT_GRPC_PORT:9109}
+      max-inbound-message-size: 4MB
+      reflection:
+        enabled: false
+      ssl:
+        enabled: true
+        bundle: grpc-server
+        client-auth: REQUIRE
+  ssl:
+    bundle:
+      pem:
+        grpc-server:
+          options:
+            enabled-protocols: TLSv1.3
+          reload-on-update: true
+          keystore:
+            certificate: ${CHECKOUT_TLS_CERTIFICATE}
+            private-key: ${CHECKOUT_TLS_PRIVATE_KEY}
+          truststore:
+            certificate: ${CHECKOUT_TLS_CA}
+        # Public certificate of the page, trusted by browsers.
+        page:
+          options:
+            enabled-protocols: TLSv1.3
+          reload-on-update: true
+          keystore:
+            certificate: ${CHECKOUT_PAGE_CERTIFICATE}
+            private-key: ${CHECKOUT_PAGE_PRIVATE_KEY}
+server:
+  port: ${CHECKOUT_HTTP_PORT:8109}
+  shutdown: graceful
+  # Card numbers must not cross any network in the clear, so the service terminates TLS itself.
+  ssl:
+    bundle: page
+  error:
+    include-message: never
+  tomcat:
+    max-http-form-post-size: 64KB
+management:
+  # Not reachable by buyers.
+  server:
+    port: ${CHECKOUT_MANAGEMENT_PORT:8119}
+    ssl:
+      enabled: false
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db
+checkout:
+  grpc:
+    acquiring: ${CHECKOUT_ACQUIRING:}
+    card-hosts: ${CHECKOUT_CARD_HOSTS:}
+  dependencies:
+    acquiring: ${CHECKOUT_ACQUIRING_ADDRESS}
+    card-host: ${CHECKOUT_CARD_HOST_ADDRESS}
+    three-d-secure: ${CHECKOUT_THREE_D_SECURE_ADDRESS}
+    certificate: ${CHECKOUT_DEPENDENCY_TLS_CERTIFICATE}
+    private-key: ${CHECKOUT_DEPENDENCY_TLS_PRIVATE_KEY}
+    ca: ${CHECKOUT_DEPENDENCY_TLS_CA}
+    deadline-ms: ${CHECKOUT_DEPENDENCY_DEADLINE_MS:25000}
+  # 32 random bytes in Base64 each.
+  keys:
+    link: ${CHECKOUT_LINK_KEY}
+    card: ${CHECKOUT_CARD_KEY}
+  settings:
+    # Address of the page as buyers see it, without a trailing slash.
+    public-url: ${CHECKOUT_PUBLIC_URL}
+    schemes: ${CHECKOUT_SCHEMES:VISA,MASTERCARD,PROSTIR}
+    attempts: ${CHECKOUT_ATTEMPTS:5}
+    # Without a successful 3-D Secure the bank answers for fraud itself.
+    allow-unauthenticated: ${CHECKOUT_ALLOW_UNAUTHENTICATED:false}
+  # Each wallet is configured completely or left empty.
+  wallets:
+    apple:
+      merchant-id: ${CHECKOUT_APPLE_MERCHANT_ID:}
+      certificate: ${CHECKOUT_APPLE_CERTIFICATE:}
+      private-key: ${CHECKOUT_APPLE_PRIVATE_KEY:}
+      domain-association: ${CHECKOUT_APPLE_DOMAIN_ASSOCIATION:}
+      sandbox: ${CHECKOUT_APPLE_SANDBOX:false}
+    google:
+      gateway: ${CHECKOUT_GOOGLE_GATEWAY:}
+      gateway-merchant-id: ${CHECKOUT_GOOGLE_GATEWAY_MERCHANT_ID:}
+      merchant-id: ${CHECKOUT_GOOGLE_MERCHANT_ID:}
+      production: ${CHECKOUT_GOOGLE_PRODUCTION:false}
+  jobs:
+    enabled: ${CHECKOUT_JOBS_ENABLED:true}
+logging:
+  level:
+    # Debug output of these prints request bodies.
+    org.springframework.web: INFO
+    org.apache.coyote: INFO
+    io.grpc: INFO
+    io.netty: INFO

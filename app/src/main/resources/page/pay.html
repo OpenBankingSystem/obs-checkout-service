@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Оплата карткою</title>
+<link rel="stylesheet" href="/assets/page.css">
+<script src="/assets/page.js" defer></script>
+</head>
+<body data-page="pay">
+<main>
+<header id="order" hidden>
+<p id="merchant"></p>
+<h1 id="amount"></h1>
+<p id="description"></p>
+</header>
+<p id="message" role="status" aria-live="polite">Завантаження…</p>
+<div id="ways" hidden>
+<a id="wallets" class="button" hidden>Apple Pay або Google Pay</a>
+<div id="saved" role="group" aria-label="Збережені картки"></div>
+</div>
+<form id="card" hidden novalidate>
+<label for="number">Номер картки</label>
+<input id="number" inputmode="numeric" autocomplete="cc-number" maxlength="23" required>
+<div class="row">
+<div><label for="expiry">Строк дії, ММ/РР</label><input id="expiry" inputmode="numeric" autocomplete="cc-exp" maxlength="5" required></div>
+<div><label for="cvv">CVV</label><input id="cvv" type="password" inputmode="numeric" autocomplete="cc-csc" maxlength="3" required></div>
+</div>
+<label id="consent" class="check" hidden><input id="save" type="checkbox"> <span id="terms"></span></label>
+<button id="submit">Оплатити</button>
+</form>
+<div id="challenge" hidden>
+<button id="confirm" type="button">Підтвердити в банку</button>
+<button id="another" type="button" class="plain">Інша картка</button>
+</div>
+<a id="back" hidden rel="noreferrer">Повернутися до магазину</a>
+<noscript>Для оплати увімкніть JavaScript.</noscript>
+</main>
+</body>
+</html>

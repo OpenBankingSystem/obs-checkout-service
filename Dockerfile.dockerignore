@@ -1,0 +1,10 @@
+**
+!obs-tls/
+!obs-tls/pom.xml
+!obs-tls/src/
+!obs-tls/src/**
+!obs-checkout-service/
+!obs-checkout-service/**
+**/target/
+**/.git/
+**/.env*

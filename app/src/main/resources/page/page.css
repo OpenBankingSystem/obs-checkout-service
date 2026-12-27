@@ -1,0 +1,21 @@
+:root { color-scheme: light dark; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.5 system-ui, sans-serif; background: Canvas; color: CanvasText; }
+main { max-width: 26rem; margin: 0 auto; padding: 2rem 1.25rem; }
+[hidden] { display: none !important; }
+h1 { margin: 0; font-size: 2rem; }
+header p { margin: 0; overflow-wrap: anywhere; }
+label { display: block; margin: 1rem 0 .25rem; }
+input { width: 100%; padding: .75rem; font: inherit; font-size: 1.125rem; border: 1px solid GrayText; border-radius: .5rem; background: Field; color: FieldText; }
+input[aria-invalid="true"] { border: 2px solid #c62828; }
+.row { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+button { width: 100%; margin-top: 1.5rem; padding: .875rem; font: inherit; font-weight: 600; color: #fff; background: #14532d; border: 0; border-radius: .5rem; cursor: pointer; }
+button.plain { margin-top: .75rem; color: inherit; background: transparent; border: 1px solid GrayText; }
+button:disabled { opacity: .6; cursor: default; }
+:focus-visible { outline: 3px solid #2563eb; outline-offset: 2px; }
+a.button { display: block; margin-top: 1rem; padding: .875rem; text-align: center; font-weight: 600; color: inherit; text-decoration: none; border: 1px solid GrayText; border-radius: .5rem; }
+.check { display: flex; gap: .625rem; align-items: flex-start; }
+.check input { flex: none; width: 1.25rem; height: 1.25rem; margin: .125rem 0 0; }
+.wallet { width: 100%; height: 3rem; margin-top: 1rem; }
+.apple { -webkit-appearance: -apple-pay-button; -apple-pay-button-type: buy; -apple-pay-button-style: black; }
+#back { display: block; margin-top: 1.5rem; }

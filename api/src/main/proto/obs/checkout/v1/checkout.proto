@@ -1,0 +1,195 @@
+syntax = "proto3";
+package obs.checkout.v1;
+
+import "obs/acquiring/v1/acquiring.proto";
+
+option java_package = "ua.obs.checkout.api.v1";
+option java_multiple_files = true;
+option java_outer_classname = "CheckoutProtocol";
+
+// These messages carry full card numbers. They travel only over mTLS and must never be logged or stored by any side.
+// Amounts are integers in ISO 4217 minor units.
+
+// Implemented by the connector of the bank's certified EMV 3-D Secure server.
+service ThreeDSecureServer {
+  // Finds the protocol version of the card and whether its issuer wants to look at the browser first (3DS Method).
+  // A server that does not implement this call never asks for it.
+  rpc Prepare(PrepareRequest) returns (PrepareResponse);
+  // Sends the authentication request. Browser flow, protocol 2.x.
+  rpc Authenticate(AuthenticateRequest) returns (AuthenticateResponse);
+  // Final result as reported by the directory server. The buyer's browser is never trusted with it.
+  rpc GetResult(GetResultRequest) returns (GetResultResponse);
+}
+
+// Implemented by the connector of the bank's card host.
+service CardHost {
+  // Charges the whole amount in one message. authorization_id is a permanent deduplication key.
+  rpc Authorize(AuthorizeRequest) returns (AuthorizationResult);
+  // Called when the answer to Authorize was lost. NOT_FOUND also guarantees that a delayed request with this id will be refused.
+  rpc FindAuthorization(FindAuthorizationRequest) returns (AuthorizationResult);
+  // Decrypts what Apple Pay or Google Pay gave the buyer's browser and checks its signature, amount and currency.
+  rpc OpenWallet(OpenWalletRequest) returns (OpenWalletResponse);
+  // The buyer's card is no longer kept. Repeating, also for an unknown token, is harmless.
+  rpc ForgetCard(ForgetCardRequest) returns (ForgetCardResponse);
+  // The signed refund exactly as obs-acquiring-service sent it.
+  rpc SubmitRefund(obs.acquiring.v1.SubmitRefundRequest) returns (obs.acquiring.v1.SubmitRefundResponse);
+}
+
+// Implemented by obs-checkout-service for the card host. Refunds, settlements and terminals are reported to obs-acquiring-service.
+service CardHostEventService {
+  // The whole payment was cancelled before settlement. Repeating is harmless.
+  rpc ReportReversal(ReportReversalRequest) returns (ReportReversalResponse);
+}
+
+message Card {
+  string number = 1;
+  // YYMM
+  string expiry = 2;
+  // Instead of number and expiry: a token of the card host, from SavedCard or OpenWallet.
+  string token = 3;
+}
+message SavedCard {
+  // Permanent for this card and merchant.
+  string token = 1;
+  // YYMM
+  string expiry = 2;
+}
+enum Wallet {
+  WALLET_UNSPECIFIED = 0;
+  WALLET_APPLE_PAY = 1;
+  WALLET_GOOGLE_PAY = 2;
+}
+message OpenWalletRequest {
+  Wallet wallet = 1;
+  Merchant merchant = 2;
+  int64 amount_minor = 3;
+  string currency = 4;
+  // Untouched payment token of the wallet, JSON.
+  string wallet_token = 5;
+}
+message OpenWalletResponse {
+  // Valid for this payment only, for at least 15 minutes. Empty when the wallet token is not acceptable.
+  string token = 1;
+  // First six and last four digits, for example 444433******1111.
+  string masked_number = 2;
+  string scheme = 3;
+  // The token holds a cryptogram, so the wallet has authenticated the buyer. Otherwise 3-D Secure follows.
+  bool authenticated = 4;
+}
+message ForgetCardRequest { string token = 1; }
+message ForgetCardResponse {}
+message Merchant {
+  string processing_merchant_id = 1;
+  string name = 2;
+  string category_code = 3;
+  string url = 4;
+}
+message Browser {
+  string accept_header = 1;
+  string user_agent = 2;
+  string ip_address = 3;
+  string language = 4;
+  int32 color_depth = 5;
+  int32 screen_width = 6;
+  int32 screen_height = 7;
+  // Difference between UTC and local time in minutes, as JavaScript reports it.
+  int32 time_zone_offset = 8;
+}
+message PrepareRequest {
+  // Permanent identifier of this attempt.
+  string attempt_id = 1;
+  Card card = 2;
+  // threeDSMethodNotificationURL for method_data.
+  string method_notification_url = 3;
+}
+message PrepareResponse {
+  // Permanent in the 3-D Secure server; empty for a card that does not support it.
+  string transaction_id = 1;
+  // Set together, only when the issuer has a method URL.
+  optional string method_url = 2;
+  // threeDSMethodData, Base64url.
+  optional string method_data = 3;
+}
+// threeDSCompInd
+enum MethodCompletion {
+  METHOD_COMPLETION_UNSPECIFIED = 0;
+  // Y
+  METHOD_COMPLETION_COMPLETED = 1;
+  // N: not finished within 10 seconds.
+  METHOD_COMPLETION_NOT_COMPLETED = 2;
+  // U: the issuer has no method URL.
+  METHOD_COMPLETION_UNAVAILABLE = 3;
+}
+message AuthenticateRequest {
+  // Permanent identifier of this attempt.
+  string attempt_id = 1;
+  Card card = 2;
+  Merchant merchant = 3;
+  int64 amount_minor = 4;
+  string currency = 5;
+  Browser browser = 6;
+  // The access control server returns the buyer here after a challenge shown in the full window.
+  string notification_url = 7;
+  // From Prepare, if it returned one. The response must carry the same one.
+  string transaction_id = 8;
+  MethodCompletion method_completion = 9;
+}
+message Authentication {
+  string version = 1;
+  // Transaction status of EMV 3-D Secure: Y, N, U, A, C, R or I.
+  string status = 2;
+  optional string eci = 3;
+  // CAVV or AAV in Base64.
+  optional string authentication_value = 4;
+  optional string directory_server_transaction_id = 5;
+}
+message AuthenticateResponse {
+  // Permanent in the 3-D Secure server.
+  string transaction_id = 1;
+  // Unset when the card does not support 3-D Secure.
+  optional Authentication authentication = 2;
+  // Required for status C.
+  optional string acs_url = 3;
+  optional string creq = 4;
+}
+message GetResultRequest { string transaction_id = 1; }
+message GetResultResponse {
+  // Unset until the buyer has finished the challenge.
+  optional Authentication authentication = 1;
+}
+message AuthorizeRequest {
+  string authorization_id = 1;
+  // Use it in every report to obs-acquiring-service.
+  string processing_payment_id = 2;
+  Merchant merchant = 3;
+  string order_id = 4;
+  int64 amount_minor = 5;
+  string currency = 6;
+  Card card = 7;
+  // Must be forgotten as soon as the authorization is over. Empty for a token.
+  string cvv = 8;
+  optional Authentication authentication = 9;
+  // The buyer lets the shop keep the card: return saved_card if approved.
+  bool save_card = 10;
+  // Set for a charge without the buyer: the authorization in which the buyer allowed it.
+  optional string consent_authorization_id = 11;
+}
+message FindAuthorizationRequest { string authorization_id = 1; }
+enum AuthorizationOutcome {
+  AUTHORIZATION_OUTCOME_UNSPECIFIED = 0;
+  AUTHORIZATION_OUTCOME_APPROVED = 1;
+  AUTHORIZATION_OUTCOME_DECLINED = 2;
+  // Not known yet; ask again with FindAuthorization.
+  AUTHORIZATION_OUTCOME_PENDING = 3;
+  AUTHORIZATION_OUTCOME_NOT_FOUND = 4;
+}
+message AuthorizationResult {
+  AuthorizationOutcome outcome = 1;
+  string authorization_code = 2;
+  string rrn = 3;
+  // UPPER_SNAKE_CASE, required for DECLINED.
+  string decline_code = 4;
+  optional SavedCard saved_card = 5;
+}
+message ReportReversalRequest { string processing_payment_id = 1; }
+message ReportReversalResponse { string processing_payment_id = 1; }

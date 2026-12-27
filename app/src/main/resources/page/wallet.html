@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Оплата гаманцем</title>
+<link rel="stylesheet" href="/assets/page.css">
+<script src="/assets/wallet.js" defer></script>
+</head>
+<body>
+<main>
+<header id="order" hidden>
+<p id="merchant"></p>
+<h1 id="amount"></h1>
+<p id="description"></p>
+</header>
+<p id="message" role="status" aria-live="polite">Завантаження…</p>
+<button id="apple" type="button" class="wallet apple" aria-label="Оплатити через Apple Pay" hidden></button>
+<div id="google"></div>
+<a id="back" hidden>Оплатити карткою</a>
+</main>
+</body>
+</html>
