@@ -22,12 +22,12 @@ Java 25, Spring Boot 4.0.8, PostgreSQL 18 (схема `checkout`), gRPC з mTLS.
 2. Покупець вводить картку. Підтримуються VISA, Mastercard і ПРОСТІР.
 3. Якщо емітент хоче спершу оглянути браузер (3DS Method), сервіс відкриває його приховану сторінку й чекає до 10 секунд. Без відповіді оплата йде далі з відповідною позначкою.
 4. Банк-емітент підтверджує покупця одразу або просить пройти перевірку на своїй сторінці. Результат береться з 3-D Secure сервера, а не з браузера.
-5. Авторизація йде лише після успішного 3-D Secure (`Y` або `A`). `CHECKOUT_ALLOW_UNAUTHENTICATED=true` дозволяє платити й тоді, коли 3-D Secure недоступний, але за шахрайство відповідатиме банк. Відмова емітента (`N`, `R`) не обходиться ніколи.
+5. Авторизація йде лише після успішного 3-D Secure (`Y` або `A`). `CHECKOUT_ALLOW_UNAUTHENTICATED=true` дозволяє платити й тоді, коли 3-D Secure недоступний, але за шахрайство відповідатиме банк. Зберегти картку чи дозволити подальші списання без 3-D Secure не можна й тоді. Відмова емітента (`N`, `R`) не обходиться ніколи.
 6. Результат надсилається в еквайринг, доки той його не прийме.
 
 **Подвійне списання.** Одна оплата має одну активну спробу. Якщо відповідь хоста втрачено, сервіс не повторює списання, а питає `FindAuthorization`; доти покупець не може платити іншою карткою.
 
-Після п'яти карток (`CHECKOUT_ATTEMPTS`) або закінчення строку сторінка закривається.
+Після п'яти карток (`CHECKOUT_ATTEMPTS`) або закінчення строку сторінка закривається. Щоб краденими картками не пробували багато оплат, спроби рахуються й за адресою покупця: 30 на годину (`CHECKOUT_ATTEMPTS_PER_ADDRESS`, `0` вимикає). **Балансувальник має передавати справжню адресу покупця**, інакше ліміт буде один на всіх; вона потрібна й для 3-D Secure.
 
 ## Збережені картки
 
@@ -64,6 +64,7 @@ Java 25, Spring Boot 4.0.8, PostgreSQL 18 (схема `checkout`), gRPC з mTLS.
 | `CHECKOUT_ACQUIRING_ADDRESS`, `_CARD_HOST_ADDRESS`, `_THREE_D_SECURE_ADDRESS` | куди звертається сервіс |
 | `CHECKOUT_ACQUIRING`, `CHECKOUT_CARD_HOSTS` | SPIFFE identity, яким дозволено викликати сервіс; порожньо — нікому |
 | `CHECKOUT_LINK_KEY`, `CHECKOUT_CARD_KEY` | два різні ключі, 32 байти в Base64. Зміна першого робить чинні посилання недійсними |
+| `CHECKOUT_PREVIOUS_CARD_KEY` | лише під час заміни ключа карток: старе значення. Токени перешифруються у фоні; коли в `saved_cards` не лишиться старого `key_id`, змінну приберіть |
 | `CHECKOUT_SCHEMES`, `CHECKOUT_ATTEMPTS`, `CHECKOUT_ALLOW_UNAUTHENTICATED` | `VISA,MASTERCARD,PROSTIR`, `5`, `false` |
 | `CHECKOUT_GOOGLE_GATEWAY`, `_GOOGLE_GATEWAY_MERCHANT_ID`, `_GOOGLE_MERCHANT_ID`, `_GOOGLE_PRODUCTION` | Google Pay; порожньо — вимкнено. Без `_PRODUCTION=true` це тестове середовище |
 | `CHECKOUT_APPLE_MERCHANT_ID`, `_APPLE_CERTIFICATE`, `_APPLE_PRIVATE_KEY`, `_APPLE_DOMAIN_ASSOCIATION`, `_APPLE_SANDBOX` | Apple Pay: Merchant Identity Certificate і файл перевірки домену; порожньо — вимкнено |

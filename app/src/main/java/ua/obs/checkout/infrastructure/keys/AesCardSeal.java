@@ -7,6 +7,7 @@ import java.security.SecureRandom;
 import java.time.YearMonth;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.Optional;
 import java.util.UUID;
 import javax.crypto.AEADBadTagException;
@@ -23,8 +24,10 @@ import ua.obs.checkout.domain.Funding;
 @Component
 class AesCardSeal implements CardSeal {
     private static final SecureRandom RANDOM = new SecureRandom();
-    private final byte[] key;
-    AesCardSeal(Keys keys) { key = keys.cardKey(); }
+    private final byte[] key, previous;
+    private final String keyId;
+    AesCardSeal(Keys keys) { key = keys.cardKey(); previous = keys.previousCardKey(); keyId = HexFormat.of().formatHex(Hmac.sha256(key, "id"), 0, 8); }
+    @Override public String keyId() { return keyId; }
 
     @Override public Sealed seal(UUID attemptId, Funding card) {
         var secret = new byte[32]; RANDOM.nextBytes(secret);
@@ -52,13 +55,17 @@ class AesCardSeal implements CardSeal {
         try { return decrypt("saved:" + cardId, content); } catch (GeneralSecurityException failure) { throw new IllegalStateException("CARD_SEAL_FAILED", failure); }
     }
     private byte[] encrypt(String purpose, String text) throws GeneralSecurityException {
-        var nonce = new byte[12]; RANDOM.nextBytes(nonce); var sealed = cipher(Cipher.ENCRYPT_MODE, purpose, nonce).doFinal(text.getBytes(StandardCharsets.US_ASCII));
+        var nonce = new byte[12]; RANDOM.nextBytes(nonce); var sealed = cipher(Cipher.ENCRYPT_MODE, key, purpose, nonce).doFinal(text.getBytes(StandardCharsets.US_ASCII));
         return ByteBuffer.allocate(12 + sealed.length).put(nonce).put(sealed).array();
     }
     private String decrypt(String purpose, byte[] content) throws GeneralSecurityException {
-        return new String(cipher(Cipher.DECRYPT_MODE, purpose, Arrays.copyOf(content, 12)).doFinal(content, 12, content.length - 12), StandardCharsets.US_ASCII);
+        try { return decrypt(key, purpose, content); }
+        catch (AEADBadTagException other) { if (previous == null) throw other; return decrypt(previous, purpose, content); }
     }
-    private Cipher cipher(int mode, String purpose, byte[] nonce) throws GeneralSecurityException {
+    private static String decrypt(byte[] key, String purpose, byte[] content) throws GeneralSecurityException {
+        return new String(cipher(Cipher.DECRYPT_MODE, key, purpose, Arrays.copyOf(content, 12)).doFinal(content, 12, content.length - 12), StandardCharsets.US_ASCII);
+    }
+    private static Cipher cipher(int mode, byte[] key, String purpose, byte[] nonce) throws GeneralSecurityException {
         var cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(mode, new SecretKeySpec(Hmac.sha256(key, purpose), "AES"), new GCMParameterSpec(128, nonce));
         return cipher;

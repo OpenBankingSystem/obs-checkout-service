@@ -28,6 +28,7 @@ class HttpErrors {
             case NOT_FOUND -> 404;
             case CONFLICT -> 409;
             case UNPROCESSABLE -> 422;
+            case LIMITED -> 429;
             case UNAVAILABLE -> 503;
         };
     }

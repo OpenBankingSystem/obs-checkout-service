@@ -17,6 +17,7 @@
   const pay = (wallet, token) => call('/wallet', { wallet, token, browser: browser() });
   function failed(error) {
     if (error.code === 'WALLET_REFUSED') say('Банк не прийняв цю картку з гаманця. Спробуйте іншу.');
+    else if (error.code === 'TOO_MANY_ATTEMPTS') say('Забагато спроб. Спробуйте пізніше.');
     // The payment may have gone through although the answer was lost; the card page asks for the state.
     else location.replace(base);
   }

@@ -6,4 +6,6 @@ import java.util.UUID;
 public interface Links {
     String token(UUID paymentId);
     String hash(String value);
+    /** Keyed, so that addresses cannot be found by trying them all. IPv6 buyers own a whole network, so it is counted as one. */
+    String client(String ipAddress);
 }

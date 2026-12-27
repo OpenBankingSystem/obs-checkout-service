@@ -24,6 +24,15 @@ public class SavedCards {
     /** Unusable at once; the bank is told in the background. */
     public void delete(String processingMerchantId, String customerId, UUID id) { tx.executeWithoutResult(status -> store.delete(processingMerchantId, customerId, id)); }
 
+    /** Moves tokens to the current key. Returns how many; when it is 0, the previous key is no longer needed. */
+    public int reseal() {
+        return tx.execute(status -> {
+            var cards = store.cardsOfOtherKeys(seal.keyId(), 100);
+            for (var card : cards) store.reseal(card.id(), seal.sealToken(card.id(), seal.openToken(card.id(), card.sealedToken())), seal.keyId());
+            return cards.size();
+        });
+    }
+
     /** False when nothing is left or the bank is silent. */
     public boolean forgetNext() {
         var card = tx.execute(status -> store.nextDeleted()).orElse(null);

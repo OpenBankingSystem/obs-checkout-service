@@ -18,6 +18,7 @@ COPY --from=build --chown=10001:10001 /workspace/obs-checkout-service/app/target
 USER 10001:10001
 EXPOSE 8109 9109
 ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", \
+            "-XX:+DisableAttachMechanism", "-XX:-HeapDumpOnOutOfMemoryError", "-XX:-CreateCoredumpOnCrash", \
             "-Dio.netty.handler.ssl.noOpenSsl=true", \
             "-Dio.grpc.netty.shaded.io.netty.handler.ssl.noOpenSsl=true", \
             "-Djdk.tls.client.protocols=TLSv1.3", \

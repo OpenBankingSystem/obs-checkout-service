@@ -33,6 +33,7 @@ public final class GrpcErrors {
                 case FORBIDDEN -> failure(Status.PERMISSION_DENIED, problem.code(), "Access denied");
                 case NOT_FOUND -> failure(Status.NOT_FOUND, problem.code(), "Not available");
                 case CONFLICT -> failure(Status.FAILED_PRECONDITION, problem.code(), "Conflicting state");
+                case LIMITED -> failure(Status.RESOURCE_EXHAUSTED, problem.code(), "Too many requests");
                 case UNAVAILABLE -> failure(Status.UNAVAILABLE, problem.code(), "Dependency unavailable");
             };
             case DataAccessException store -> failure(Status.UNAVAILABLE, "STORE_UNAVAILABLE", "Checkout store unavailable");

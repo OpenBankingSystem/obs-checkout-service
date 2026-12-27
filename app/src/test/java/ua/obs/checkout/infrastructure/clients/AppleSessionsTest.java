@@ -20,7 +20,7 @@ import ua.obs.checkout.application.WalletProperties;
 import ua.obs.checkout.domain.CheckoutProblem;
 
 class AppleSessionsTest {
-    private static final CheckoutProperties SETTINGS = new CheckoutProperties("https://pay.bank.test:8443", Set.of("VISA"), 5, false);
+    private static final CheckoutProperties SETTINGS = new CheckoutProperties("https://pay.bank.test:8443", Set.of("VISA"), 5, 30, false);
 
     @Test void asksForASessionOfItsOwnDomain() throws Exception {
         var asked = new AtomicReference<String>(); var answer = new AtomicReference<>("200 {\"session\":1}");

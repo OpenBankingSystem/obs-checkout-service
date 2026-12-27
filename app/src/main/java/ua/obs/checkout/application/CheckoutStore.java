@@ -22,6 +22,9 @@ public interface CheckoutStore {
     Optional<Attempt> attempt(UUID id);
     Optional<Attempt> latest(UUID sessionId);
     int attempts(UUID sessionId);
+    int attemptsOf(String clientHash, Instant since);
+    /** Counts the try and returns how many there were with it. */
+    int walletTry(UUID sessionId);
     /** Active attempts whose time has come. */
     List<Attempt> due(Instant now, int limit);
     List<SavedCard> cards(String processingMerchantId, String customerId);
@@ -29,6 +32,8 @@ public interface CheckoutStore {
     void insert(SavedCard card);
     /** The buyer has allowed charges without them. */
     void allow(UUID cardId, UUID attemptId);
+    List<SavedCard> cardsOfOtherKeys(String keyId, int limit);
+    void reseal(UUID cardId, byte[] token, String keyId);
     boolean delete(String processingMerchantId, String customerId, UUID id);
     /** Deleted here, but maybe not yet in the bank. */
     Optional<SavedCard> nextDeleted();

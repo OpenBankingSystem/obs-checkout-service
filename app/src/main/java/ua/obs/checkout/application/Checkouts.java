@@ -78,6 +78,9 @@ public class Checkouts {
         var before = view(token);
         if (before.session().order().kind() != Order.Kind.ONCE) throw CheckoutProblem.unprocessable("WALLET_NOT_ALLOWED");
         if (before.step() != Step.OPEN) return new Paid(before, null);
+        limit(browser);
+        // The bank is asked before there is an attempt, so these calls are counted separately.
+        if (tx.execute(status -> store.walletTry(before.session().id())) > settings.attempts()) throw CheckoutProblem.limited("TOO_MANY_ATTEMPTS");
         var card = host.open(wallet, walletToken, before.session().order()).orElseThrow(() -> CheckoutProblem.unprocessable("WALLET_REFUSED"));
         return begin(token, card, false, null, browser);
     }
@@ -108,10 +111,18 @@ public class Checkouts {
         return begun.session().processingPaymentId();
     }
 
+    /** Against testing stolen cards on many payments. Requests at the same moment may slightly exceed the limit. */
+    private String limit(Browser browser) {
+        var client = links.client(browser.ipAddress());
+        if (settings.attemptsPerAddress() > 0 && tx.execute(status -> store.attemptsOf(client, clock.instant().minus(Duration.ofHours(1)))) >= settings.attemptsPerAddress()) throw CheckoutProblem.limited("TOO_MANY_ATTEMPTS");
+        return client;
+    }
+
     private Paid begin(String token, Funding card, boolean save, UUID savedCardId, Browser browser) {
         if (card.scheme() == null || !settings.schemes().contains(card.scheme())) throw CheckoutProblem.unprocessable("CARD_NOT_SUPPORTED");
         var now = clock.instant();
         if (card instanceof Card entered && entered.expiry().isBefore(YearMonth.from(now.atZone(ZoneId.of("Europe/Kyiv"))))) throw CheckoutProblem.unprocessable("CARD_EXPIRED");
+        var client = limit(browser);
         record Begun(Session session, Attempt attempt) { }
         var begun = tx.execute(status -> {
             var session = store.lock(session(token).id()).orElseThrow();
@@ -121,7 +132,7 @@ public class Checkouts {
                 case PAID -> throw CheckoutProblem.conflict("PAYMENT_ALREADY_PAID");
                 case METHOD, CHALLENGE, PROCESSING -> throw CheckoutProblem.conflict("PAYMENT_IN_PROGRESS");
             }
-            return new Begun(session, store.insert(Attempt.start(session.id(), card, save, savedCardId, now, now.plus(AUTHENTICATION))));
+            return new Begun(session, store.insert(Attempt.start(session.id(), card, save, savedCardId, client, now, now.plus(AUTHENTICATION))));
         });
         var session = begun.session(); var attempt = begun.attempt();
         if (card instanceof BankToken bank && bank.authenticated()) { authorize(session, attempt, card, null); return new Paid(view(token), null); }
@@ -182,7 +193,9 @@ public class Checkouts {
 
     private void charge(Session session, Attempt attempt, Funding card, Authentication authentication) {
         boolean passed = authentication != null && authentication.passed();
-        if (!passed && (!settings.allowUnauthenticated() || authentication != null && authentication.refused())) {
+        // A permission to charge or keep the card later must come from its owner, whatever the bank allows for one payment.
+        boolean lasting = attempt.save() || session.order().kind() == Order.Kind.RECURRING;
+        if (!passed && (lasting || !settings.allowUnauthenticated() || authentication != null && authentication.refused())) {
             decline(attempt, Secure.of(authentication), authentication == null || !authentication.refused() ? "THREE_D_SECURE_UNAVAILABLE" : "THREE_D_SECURE_FAILED");
             return;
         }
@@ -220,7 +233,7 @@ public class Checkouts {
         var known = store.cards(order.processingMerchantId(), order.customerId()).stream().filter(card -> card.tokenHash().equals(hash)).findFirst().orElse(null);
         if (known != null) { if (consent != null) store.allow(known.id(), consent); return; }
         var id = UUID.randomUUID();
-        store.insert(new SavedCard(id, order.processingMerchantId(), order.customerId(), seal.sealToken(id, kept.token()), hash, attempt.maskedNumber(), attempt.scheme(), kept.expiry(), consent, clock.instant()));
+        store.insert(new SavedCard(id, order.processingMerchantId(), order.customerId(), seal.sealToken(id, kept.token()), hash, attempt.maskedNumber(), attempt.scheme(), kept.expiry(), consent, clock.instant(), seal.keyId()));
     }
     private void decline(Attempt attempt, Secure result, String code) {
         tx.executeWithoutResult(status -> {

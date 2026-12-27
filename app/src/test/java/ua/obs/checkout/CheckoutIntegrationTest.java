@@ -89,7 +89,7 @@ class CheckoutIntegrationTest {
         registry.add("spring.grpc.server.port", () -> 0); registry.add("management.server.port", () -> 0); registry.add("checkout.jobs.enabled", () -> false);
         registry.add("checkout.grpc.acquiring", () -> "spiffe://obs.test/acquiring"); registry.add("checkout.grpc.card-hosts", () -> "spiffe://obs.test/bank-connector");
         registry.add("checkout.keys.link", () -> Base64.getEncoder().encodeToString(new byte[32])); registry.add("checkout.keys.card", () -> { var key = new byte[32]; key[0] = 1; return Base64.getEncoder().encodeToString(key); });
-        registry.add("checkout.settings.public-url", () -> "https://pay.bank.test"); registry.add("checkout.settings.attempts", () -> 3);
+        registry.add("checkout.settings.public-url", () -> "https://pay.bank.test"); registry.add("checkout.settings.attempts", () -> 3); registry.add("checkout.settings.attempts-per-address", () -> 8);
         for (var name : List.of("acquiring", "card-host", "three-d-secure")) registry.add("checkout.dependencies." + name, () -> "localhost:" + bank.getPort());
         registry.add("checkout.dependencies.certificate", () -> tls.authorized.certificate().toString()); registry.add("checkout.dependencies.private-key", () -> tls.authorized.key().toString()); registry.add("checkout.dependencies.ca", () -> tls.caCertificate.toString());
         registry.add("checkout.wallets.google.gateway", () -> "example"); registry.add("checkout.wallets.google.gateway-merchant-id", () -> "exampleGatewayMerchantId");
@@ -216,6 +216,8 @@ class CheckoutIntegrationTest {
         assertThat(cards("client-8")).isEmpty(); assertThat(sql.queryForObject("SELECT row_to_json(c)::text || encode(token, 'escape') FROM checkout.saved_cards c", String.class)).doesNotContain("bank-token-77");
         assertStatus(Status.Code.FAILED_PRECONDITION, () -> cards().chargeSavedCard(charge("client-7", id)));
 
+        sql.update("UPDATE checkout.saved_cards SET key_id = NULL"); assertThat(savedCards.reseal()).isEqualTo(1); assertThat(savedCards.reseal()).isZero();
+
         // A subscription: the buyer must allow later charges, here with the card kept before.
         Bank.authenticate = Bank::challenge;
         var third = page(acquiring().openCheckout(customer(true))); assertThat(state(third).path("cards").get(0).path("expiry").stringValue()).isEqualTo("12/28");
@@ -272,6 +274,27 @@ class CheckoutIntegrationTest {
         assertThat(Bank.CHARGES).hasSize(2); assertThat(output.getAll()).doesNotContain("secret-wallet", "wallet-token-1");
         assertThat(send(HttpRequest.newBuilder(uri(page + "/wallet"))).headers().firstValue("Content-Security-Policy").orElseThrow()).contains("script-src 'self' https://pay.google.com;", "frame-ancestors 'none'");
         assertThat(send(HttpRequest.newBuilder(uri("/.well-known/apple-developer-merchantid-domain-association"))).body()).contains("CERTIFICATE");
+    }
+
+    @Test void stolenCardsCannotBeTestedOnManyPayments() throws Exception {
+        Bank.authorize = request -> Bank.declined("DO_NOT_HONOR");
+        for (int i = 0; i < 8; i++) ok(pay(page(acquiring().openCheckout(order())), VISA));
+        var next = page(acquiring().openCheckout(order()));
+        assertThat(error(pay(next, MASTERCARD))).isEqualTo("429 TOO_MANY_ATTEMPTS"); assertThat(error(wallet(next, "GOOGLE_PAY"))).isEqualTo("429 TOO_MANY_ATTEMPTS"); assertThat(Bank.CHARGES).hasSize(8); assertThat(Bank.WALLETS).isEmpty();
+        assertThat(sql.queryForList("SELECT DISTINCT client_hash FROM checkout.attempts", String.class)).singleElement().asString().hasSize(64);
+        now = NOON.plusSeconds(3601); var later = order().toBuilder().setExpiresAt(Timestamp.newBuilder().setSeconds(NOON.plusSeconds(9000).getEpochSecond())).build();
+        assertThat(ok(pay(page(acquiring().openCheckout(later)), VISA)).path("declineCode").stringValue()).isEqualTo("DO_NOT_HONOR");
+
+        Bank.wallet = OpenWalletResponse.getDefaultInstance(); var garbage = page(acquiring().openCheckout(later.toBuilder().setPaymentId(UUID.randomUUID().toString()).build()));
+        for (int i = 0; i < 3; i++) assertThat(error(wallet(garbage, "APPLE_PAY"))).isEqualTo("422 WALLET_REFUSED");
+        assertThat(error(wallet(garbage, "APPLE_PAY"))).isEqualTo("429 TOO_MANY_ATTEMPTS"); assertThat(Bank.WALLETS).hasSize(3);
+    }
+
+    @Test void refusesLargeBodies() throws Exception {
+        var page = page(acquiring().openCheckout(order()));
+        assertThat(post(page + "/card", "x".repeat(70_000), null).statusCode()).isEqualTo(413);
+        var unknown = HttpRequest.newBuilder(uri(page + "/card")).header("Content-Type", "application/json").version(HttpClient.Version.HTTP_1_1).POST(HttpRequest.BodyPublishers.ofInputStream(() -> new java.io.ByteArrayInputStream(new byte[10])));
+        assertThat(send(unknown).statusCode()).isEqualTo(411);
     }
 
     @Test void neverChargesACardTheIssuerDidNotConfirm() throws Exception {

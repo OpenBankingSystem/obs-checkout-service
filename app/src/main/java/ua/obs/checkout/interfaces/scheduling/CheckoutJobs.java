@@ -14,6 +14,7 @@ class CheckoutJobs {
     private final Reports reports;
     private final SavedCards cards;
     CheckoutJobs(Checkouts checkouts, Reports reports, SavedCards cards) { this.checkouts = checkouts; this.reports = reports; this.cards = cards; }
+    @Scheduled(fixedDelayString = "PT1M") void resealCards() { while (cards.reseal() == 100) { } }
     @Scheduled(fixedDelayString = "PT30S") void forgetCards() { while (cards.forgetNext()) { } }
     @Scheduled(fixedDelayString = "PT5S") void resolveAttempts() { checkouts.resolve(); }
     @Scheduled(fixedDelayString = "PT0.5S") void sendReports() { for (int i = 0; i < 100 && reports.deliverNext(); i++) { } }

@@ -96,11 +96,15 @@ checkout:
   keys:
     link: ${CHECKOUT_LINK_KEY}
     card: ${CHECKOUT_CARD_KEY}
+    # Set to the old value while the card key is being replaced.
+    previous-card: ${CHECKOUT_PREVIOUS_CARD_KEY:}
   settings:
     # Address of the page as buyers see it, without a trailing slash.
     public-url: ${CHECKOUT_PUBLIC_URL}
     schemes: ${CHECKOUT_SCHEMES:VISA,MASTERCARD,PROSTIR}
     attempts: ${CHECKOUT_ATTEMPTS:5}
+    # In an hour from one address; 0 switches it off. Needs the real address of the buyer.
+    attempts-per-address: ${CHECKOUT_ATTEMPTS_PER_ADDRESS:30}
     # Without a successful 3-D Secure the bank answers for fraud itself.
     allow-unauthenticated: ${CHECKOUT_ALLOW_UNAUTHENTICATED:false}
   # Each wallet is configured completely or left empty.
