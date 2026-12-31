@@ -28,4 +28,8 @@ class CardKeysTest {
         assertThat(links.client("2001:db8:1:2::1")).isEqualTo(links.client("2001:db8:1:2:ffff::9")).isNotEqualTo(links.client("2001:db8:1:3::1"));
         assertThat(links.client("203.0.113.5")).isNotEqualTo(links.client("203.0.113.6")).hasSize(64);
     }
+    @Test void aRotatedKeyCannotBeReusedForLinksOrAsTheCurrentKey() {
+        for (var prior : java.util.List.of(key(0), key(1)))
+            assertThatThrownBy(() -> new Keys(key(0), key(1), prior)).hasMessage("checkout.keys must differ");
+    }
 }

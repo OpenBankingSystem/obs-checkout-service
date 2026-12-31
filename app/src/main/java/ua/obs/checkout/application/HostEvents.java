@@ -39,4 +39,6 @@ public class HostEvents {
         }
         return host.refund(request);
     }
+    /** Only the host can prove anything: a refusal given here says nothing about an earlier copy of the refund. */
+    public byte[] findRefund(byte[] request) { return host.findRefund(request); }
 }

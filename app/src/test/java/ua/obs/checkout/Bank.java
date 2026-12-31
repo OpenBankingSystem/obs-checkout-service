@@ -22,6 +22,7 @@ final class Bank {
     static volatile Function<AuthorizeRequest, AuthorizationResult> authorize;
     static volatile Function<FindAuthorizationRequest, AuthorizationResult> find;
     static volatile Function<SubmitRefundRequest, SubmitRefundResponse> refund;
+    static volatile Function<LookupRefundRequest, LookupRefundResponse> refundLookup;
     static final List<OpenWalletRequest> WALLETS = new CopyOnWriteArrayList<>();
     static final List<String> FORGOTTEN = new CopyOnWriteArrayList<>();
     static volatile OpenWalletResponse wallet;
@@ -63,6 +64,7 @@ final class Bank {
             @Override public void openWallet(OpenWalletRequest r, StreamObserver<OpenWalletResponse> o) { WALLETS.add(r); answer(o, wallet); }
             @Override public void forgetCard(ForgetCardRequest r, StreamObserver<ForgetCardResponse> o) { if (!forgetDown) FORGOTTEN.add(r.getToken()); answer(o, forgetDown ? null : ForgetCardResponse.getDefaultInstance()); }
             @Override public void submitRefund(SubmitRefundRequest r, StreamObserver<SubmitRefundResponse> o) { REFUNDS.add(r); answer(o, refund.apply(r)); }
+            @Override public void lookupRefund(LookupRefundRequest r, StreamObserver<LookupRefundResponse> o) { answer(o, refundLookup.apply(r)); }
         }, new AcquiringEventServiceGrpc.AcquiringEventServiceImplBase() {
             @Override public void reportPayment(ReportPaymentRequest r, StreamObserver<ReportPaymentResponse> o) {
                 if (!acquiringDown) REPORTS.add(r);

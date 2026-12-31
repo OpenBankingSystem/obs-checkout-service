@@ -66,6 +66,7 @@ management:
   # Not reachable by buyers.
   server:
     port: ${CHECKOUT_MANAGEMENT_PORT:8119}
+    address: 127.0.0.1
     ssl:
       enabled: false
   endpoints:
@@ -103,6 +104,7 @@ checkout:
     public-url: ${CHECKOUT_PUBLIC_URL}
     schemes: ${CHECKOUT_SCHEMES:VISA,MASTERCARD,PROSTIR}
     attempts: ${CHECKOUT_ATTEMPTS:5}
+    pending-card-limit: ${CHECKOUT_PENDING_CARD_LIMIT:10000}
     # In an hour from one address; 0 switches it off. Needs the real address of the buyer.
     attempts-per-address: ${CHECKOUT_ATTEMPTS_PER_ADDRESS:30}
     # Without a successful 3-D Secure the bank answers for fraud itself.

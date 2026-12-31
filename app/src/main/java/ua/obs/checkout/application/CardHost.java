@@ -16,4 +16,6 @@ public interface CardHost {
     Charge find(UUID attemptId);
     /** The refund goes through byte for byte, because it is signed. */
     byte[] refund(byte[] request);
+    /** What became of a refund whose answer was lost. */
+    byte[] findRefund(byte[] request);
 }

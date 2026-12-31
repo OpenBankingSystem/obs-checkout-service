@@ -43,10 +43,14 @@ class GrpcThreeDSecure implements ThreeDSecure {
                 .setTransactionId(transactionId == null ? "" : transactionId).setMethodCompletion(MethodCompletion.valueOf("METHOD_COMPLETION_" + method)).build();
         try {
             var response = channels.within(client()).authenticate(request);
-            if (transactionId != null && !transactionId.equals(response.getTransactionId())) throw CheckoutProblem.unavailable("INVALID_THREE_D_SECURE_RESPONSE");
+            if (!Texts.token(response.getTransactionId(), 128) || transactionId != null && !transactionId.equals(response.getTransactionId()))
+                throw CheckoutProblem.unavailable("INVALID_THREE_D_SECURE_RESPONSE");
             var result = response.hasAuthentication() ? authentication(response.getAuthentication()) : null;
-            if (result == null || !result.challenge()) return new Started(response.getTransactionId(), result, null);
-            if (!Texts.token(response.getTransactionId(), 128) || !Texts.https(response.getAcsUrl(), 2048) || !response.getCreq().matches("[A-Za-z0-9_=-]{1,8192}")) throw CheckoutProblem.unavailable("INVALID_THREE_D_SECURE_RESPONSE");
+            if (result == null || !result.challenge()) {
+                if (response.hasAcsUrl() || response.hasCreq()) throw CheckoutProblem.unavailable("INVALID_THREE_D_SECURE_RESPONSE");
+                return new Started(response.getTransactionId(), result, null);
+            }
+            if (!Texts.https(response.getAcsUrl(), 2048) || !response.getCreq().matches("[A-Za-z0-9_=-]{1,8192}")) throw CheckoutProblem.unavailable("INVALID_THREE_D_SECURE_RESPONSE");
             return new Started(response.getTransactionId(), result, new Attempt.Challenge(response.getTransactionId(), response.getAcsUrl(), response.getCreq()));
         } catch (StatusRuntimeException error) { throw unavailable(error); }
     }
@@ -58,7 +62,10 @@ class GrpcThreeDSecure implements ThreeDSecure {
     }
     private static CheckoutProblem unavailable(StatusRuntimeException error) {
         LOG.warn("3-D Secure server failed: {}", error.getStatus().getCode());
-        return CheckoutProblem.unavailable("THREE_D_SECURE_UNAVAILABLE");
+        return switch (error.getStatus().getCode()) {
+            case UNAVAILABLE, DEADLINE_EXCEEDED -> CheckoutProblem.unavailable("THREE_D_SECURE_UNAVAILABLE");
+            default -> CheckoutProblem.unavailable("INVALID_THREE_D_SECURE_RESPONSE");
+        };
     }
     private static Authentication authentication(ua.obs.checkout.api.v1.Authentication a) {
         return new Authentication(a.getVersion(), a.getStatus(), a.hasEci() ? a.getEci() : null, a.hasAuthenticationValue() ? a.getAuthenticationValue() : null, a.hasDirectoryServerTransactionId() ? a.getDirectoryServerTransactionId() : null);

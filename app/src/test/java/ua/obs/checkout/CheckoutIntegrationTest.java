@@ -103,7 +103,9 @@ class CheckoutIntegrationTest {
     @Autowired JdbcTemplate sql;
     @Autowired Checkouts checkouts;
     @Autowired Reports reports;
+    @Autowired ua.obs.checkout.application.PendingCards pendingCards;
     @Autowired SavedCards savedCards;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean ua.obs.checkout.application.CheckoutProperties settings;
     @org.springframework.test.context.bean.override.mockito.MockitoBean AppleSessions apple;
     @Autowired GrpcServerLifecycle grpc;
     @Value("${local.server.port}") int port;
@@ -111,7 +113,7 @@ class CheckoutIntegrationTest {
     private static final JsonMapper json = new JsonMapper();
     private final List<ManagedChannel> channels = new ArrayList<>();
 
-    @BeforeEach void reset() { sql.execute("TRUNCATE checkout.sessions CASCADE"); Bank.reset(); now = NOON; }
+    @BeforeEach void reset() { pendingCards.clear(); sql.execute("TRUNCATE checkout.sessions CASCADE"); Bank.reset(); now = NOON; }
     @AfterEach void closeChannels() { channels.forEach(ManagedChannel::shutdownNow); channels.clear(); }
     @AfterAll static void close() { bank.shutdownNow(); postgres.stop(); http.close(); }
 
@@ -150,7 +152,9 @@ class CheckoutIntegrationTest {
         var cookie = first.headers().firstValue("Set-Cookie").orElseThrow();
         assertThat(cookie).contains("Secure", "HttpOnly", "SameSite=Strict", "Path=" + page);
         var secret = cookie.substring(0, cookie.indexOf(';'));
-        assertThat(sql.queryForObject("SELECT length(sealed) FROM checkout.attempts", Integer.class)).isPositive();
+        assertThat(sql.queryForObject("SELECT length(sealed) FROM checkout.attempts", Integer.class)).isNull();
+        assertThatThrownBy(() -> sql.update("UPDATE checkout.attempts SET sealed = decode('00', 'hex')"))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
         assertThat(error(pay(page, MASTERCARD))).isEqualTo("409 PAYMENT_IN_PROGRESS");
         assertThat(ok(post(page + "/complete", "{}", secret)).path("step").stringValue()).as("the buyer came back too early").isEqualTo("CHALLENGE");
 
@@ -204,6 +208,192 @@ class CheckoutIntegrationTest {
         assertThat(Bank.AUTHENTICATIONS.getLast().getMethodCompletion()).isEqualTo(MethodCompletion.METHOD_COMPLETION_UNAVAILABLE);
     }
 
+    @Test void aRetryMustMatchTheWholeOrderAndTheExistingLink() {
+        var request = order().toBuilder().setExpiresAt(Timestamp.newBuilder().setSeconds(NOON.plusSeconds(60).getEpochSecond()).setNanos(123456789)).build();
+        var original = acquiring().openCheckout(request);
+        assertThat(acquiring().openCheckout(request)).isEqualTo(original);
+        for (var changed : List.of(request.toBuilder().setMerchantName("Another shop"), request.toBuilder().setMerchantCategoryCode("5999"),
+                request.toBuilder().setMerchantUrl("https://another.example"), request.toBuilder().setDescription("Another order"),
+                request.toBuilder().setExpiresAt(request.getExpiresAt().toBuilder().setNanos(0)))) {
+            assertStatus(Status.Code.FAILED_PRECONDITION, () -> acquiring().openCheckout(changed.build()));
+        }
+        sql.update("UPDATE checkout.sessions SET link_hash = repeat('a', 64)");
+        assertStatus(Status.Code.FAILED_PRECONDITION, () -> acquiring().openCheckout(request));
+    }
+
+    @Test void losingTheLocalContinuationAbandonsTheAttemptWithoutAuthorizing() throws Exception {
+        Bank.prepare = Bank::method;
+        var page = page(acquiring().openCheckout(order()));
+        var methodCookie = secret(pay(page, VISA));
+        assertThat(sql.queryForObject("SELECT sealed IS NULL FROM checkout.attempts", Boolean.class)).isTrue();
+        pendingCards.clear();
+        assertThat(ok(post(page + "/authenticate", method(true), methodCookie)).path("step").stringValue()).isEqualTo("OPEN");
+        assertThat(Bank.AUTHENTICATIONS).isEmpty();
+        Bank.prepare = null;
+        Bank.authenticate = Bank::challenge;
+        var challengeCookie = secret(pay(page, VISA));
+        pendingCards.clear();
+        assertThat(ok(post(page + "/complete", "{}", challengeCookie)).path("step").stringValue()).isEqualTo("OPEN");
+        assertThat(sql.queryForObject("SELECT count(*) FROM checkout.attempts WHERE state='ABANDONED' AND sealed IS NULL", Integer.class)).isEqualTo(2);
+        assertThat(Bank.CHARGES).isEmpty();
+        Bank.reset();
+        assertThat(ok(pay(page, VISA)).path("step").stringValue()).isEqualTo("PAID");
+        assertThat(Bank.CHARGES).hasSize(1);
+    }
+
+    @Test void aDifferentOriginCannotSubmitAPaymentOrReadTheCardFormAsAnIssuerReturn() throws Exception {
+        var page = page(acquiring().openCheckout(order()));
+        for (var foreign : List.of("https://app.bank.test", "https://pay.bank.test.example", "null")) {
+            var response = send(HttpRequest.newBuilder(uri(page + "/card")).header("Origin", foreign)
+                    .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(form(VISA, "12/28", CVV))));
+            assertThat(response.statusCode()).isEqualTo(403);
+        }
+        assertThat(Bank.CHARGES).isEmpty();
+        assertThat(Bank.AUTHENTICATIONS).isEmpty();
+        assertThat(send(HttpRequest.newBuilder(uri("/3ds/return")).header("Origin", "https://acs.issuer.test")
+                .POST(HttpRequest.BodyPublishers.ofString("cres=x"))).statusCode()).isEqualTo(200);
+        assertThat(ok(send(HttpRequest.newBuilder(uri(page + "/card")).header("Origin", "https://pay.bank.test")
+                .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(form(VISA, "12/28", CVV))))).path("step").stringValue()).isEqualTo("PAID");
+    }
+
+    @Test void productionStartsOnlyWithSeparateCertificatesAndPrivateControlPorts() {
+        var env = new org.springframework.mock.env.MockEnvironment()
+                .withProperty("server.ssl.bundle", "page").withProperty("server.port", "8109")
+                .withProperty("spring.grpc.server.ssl.client-auth", "REQUIRE").withProperty("spring.grpc.server.ssl.enabled", "true")
+                .withProperty("spring.grpc.server.ssl.bundle", "grpc-server")
+                .withProperty("management.server.address", "127.0.0.1").withProperty("management.server.port", "8119")
+                .withProperty("spring.datasource.url", "jdbc:postgresql://db/checkout?sslmode=verify-full")
+                .withProperty("spring.ssl.bundle.pem.page.keystore.certificate", tls.denied.certificate().toString())
+                .withProperty("spring.ssl.bundle.pem.grpc-server.keystore.certificate", tls.authorized.certificate().toString())
+                .withProperty("checkout.dependencies.certificate", tls.connector.certificate().toString());
+        CheckoutIsolation.validate(env);
+        var unsafe = Map.of("spring.grpc.server.ssl.client-auth", "OPTIONAL", "spring.grpc.server.ssl.enabled", "false",
+                "management.server.address", "0.0.0.0", "management.server.port", "8109", "checkout.jobs.enabled", "false",
+                "spring.datasource.url", "jdbc:postgresql://db/checkout?sslmode=verify-full&sslmode=disable",
+                "spring.datasource.hikari.jdbc-url", "jdbc:postgresql://db/checkout?sslmode=require",
+                "spring.ssl.bundle.pem.page.keystore.certificate", tls.authorized.certificate().toString(),
+                "checkout.dependencies.certificate", tls.denied.certificate().toString(), "checkout.settings.allow-unauthenticated", "true");
+        unsafe.forEach((key, value) -> {
+            var original = env.getProperty(key);
+            env.setProperty(key, value);
+            assertThatThrownBy(() -> CheckoutIsolation.validate(env)).as(key).isInstanceOf(IllegalStateException.class);
+            if (original == null) ((org.springframework.core.env.MapPropertySource) env.getPropertySources().get("mockProperties")).getSource().remove(key);
+            else env.setProperty(key, original);
+        });
+    }
+
+    @Test void checksRunUnlessTheDeploymentDeclaresItselfDevelopment() {
+        for (var profile : List.of("", "prdo", "prod", "production,dev"))
+            assertThatThrownBy(() -> new org.springframework.boot.SpringApplication(CheckoutApplication.class).run("--spring.profiles.active=" + profile,
+                    "--CHECKOUT_DB_URL=jdbc:postgresql://db.example/checkout", "--CHECKOUT_ALLOW_UNAUTHENTICATED=false").close())
+                    .as(profile).hasStackTraceContaining("Checkout PostgreSQL requires sslmode=verify-full");
+        assertThatThrownBy(() -> new org.springframework.boot.SpringApplication(CheckoutApplication.class).run("--spring.profiles.active=",
+                "--CHECKOUT_DB_URL=jdbc:postgresql://db.example/checkout?sslmode=verify-full", "--CHECKOUT_ALLOW_UNAUTHENTICATED=true").close())
+                .hasStackTraceContaining("Checkout requires 3DS");
+    }
+
+    @Test void hostCannotBeGivenBothAcquiringAndReversalRoles() {
+        var host = Set.of("spiffe://obs.test/host");
+        assertThatThrownBy(() -> new ua.obs.checkout.interfaces.grpc.WorkloadAccessProperties(host, host)).isInstanceOf(IllegalArgumentException.class);
+        for (var invalid : List.of("spiffe://obs.test/*", "spiffe://obs.test/a/../host", "gateway"))
+            assertThatThrownBy(() -> new ua.obs.checkout.interfaces.grpc.WorkloadAccessProperties(host, Set.of(invalid))).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void fallbackNeverOverridesBadProofOrAConflictingTransaction() throws Exception {
+        org.mockito.Mockito.doReturn(true).when(settings).allowUnauthenticated();
+        for (var proof : List.of(Bank.secure("Y").toBuilder().clearAuthenticationValue().build(),
+                Bank.secure("A").toBuilder().setAuthenticationValue("====").build(), Bank.secure("N"), Bank.secure("R"), Bank.secure("I"), Bank.secure("C"))) {
+            Bank.authenticate = request -> AuthenticateResponse.newBuilder().setTransactionId("T").setAuthentication(proof).build();
+            assertThat(ok(pay(page(acquiring().openCheckout(order())), VISA)).path("step").stringValue()).isEqualTo("OPEN");
+        }
+        Bank.prepare = r -> PrepareResponse.newBuilder().setTransactionId("EXPECTED").build();
+        Bank.authenticate = r -> AuthenticateResponse.newBuilder().setTransactionId("OTHER").setAuthentication(Bank.secure("Y")).build();
+        assertThat(ok(pay(page(acquiring().openCheckout(order())), VISA)).path("step").stringValue()).isEqualTo("OPEN");
+        Bank.prepare = null;
+        Bank.authenticate = r -> AuthenticateResponse.getDefaultInstance();
+        assertThat(ok(pay(page(acquiring().openCheckout(order())), VISA)).path("step").stringValue()).isEqualTo("OPEN");
+        assertThat(Bank.CHARGES).isEmpty();
+    }
+
+    @Test void fallbackOnlyAppliesToOneTimeChargesWithoutASavedCard() throws Exception {
+        org.mockito.Mockito.doReturn(true).when(settings).allowUnauthenticated();
+        var id = saveForLater();
+        Bank.authenticate = r -> null;
+        var existing = page(acquiring().openCheckout(customer(false)));
+        assertThat(ok(saved(existing, id, false)).path("step").stringValue()).isEqualTo("OPEN");
+        assertThat(ok(post(existing + "/card", form(VISA, "12/28", CVV, true), null)).path("step").stringValue()).isEqualTo("OPEN");
+        assertThat(Bank.CHARGES).isEmpty();
+        assertThat(ok(pay(page(acquiring().openCheckout(order())), VISA)).path("step").stringValue()).isEqualTo("PAID");
+        assertThat(Bank.CHARGES).hasSize(1);
+    }
+
+    @Test void lateMethodOrChallengeCannotChargeEvenBeforeTheExpiryJob() throws Exception {
+        Bank.prepare = Bank::method;
+        var page = page(acquiring().openCheckout(order()));
+        var pending = pay(page, VISA);
+        now = NOON.plusSeconds(120);
+        assertThat(ok(post(page + "/authenticate", method(true), secret(pending))).path("step").stringValue()).isEqualTo("OPEN");
+        assertThat(Bank.AUTHENTICATIONS).isEmpty();
+        Bank.prepare = null;
+        Bank.authenticate = Bank::challenge;
+        var challenged = pay(page, VISA);
+        now = now.plusSeconds(540);
+        assertThat(ok(post(page + "/complete", "{}", secret(challenged))).path("step").stringValue()).isEqualTo("OPEN");
+        var last = pay(page, VISA);
+        Bank.result = request -> {
+            now = NOON.plusSeconds(3600);
+            return GetResultResponse.newBuilder().setAuthentication(Bank.secure("Y")).build();
+        };
+        assertThat(ok(post(page + "/complete", "{}", secret(last))).path("step").stringValue()).isEqualTo("CLOSED");
+        assertThat(sql.queryForObject("SELECT count(*) FROM checkout.attempts WHERE sealed IS NOT NULL", Integer.class)).isZero();
+        assertThat(Bank.CHARGES).isEmpty();
+    }
+
+    @Test void pageExpiryDoesNotCancelAnAuthorizationAlreadySent() throws Exception {
+        Bank.authorize = r -> null;
+        var page = page(acquiring().openCheckout(order()));
+        assertThat(ok(pay(page, VISA)).path("step").stringValue()).isEqualTo("PROCESSING");
+        now = NOON.plusSeconds(3600);
+        assertThat(state(page).path("step").stringValue()).isEqualTo("PROCESSING");
+        assertThat(checkouts.resolve()).isEqualTo(1);
+        assertThat(state(page).path("step").stringValue()).isEqualTo("PAID");
+        assertThat(Bank.CHARGES).hasSize(1);
+    }
+
+    private String saveForLater() throws Exception {
+        var page = page(acquiring().openCheckout(customer(true)));
+        assertThat(ok(post(page + "/card", form(VISA, "12/28", CVV, true), null)).path("step").stringValue()).isEqualTo("PAID");
+        Bank.CHARGES.clear();
+        return cards("client-7").getFirst().getCardId();
+    }
+
+    @Test void deletedOrExpiredCardsCannotBeCharged() throws Exception {
+        var id = saveForLater();
+        var page = page(acquiring().openCheckout(customer(false)));
+        sql.update("UPDATE checkout.saved_cards SET expiry = '2611'");
+        assertThat(error(saved(page, id, false))).isEqualTo("422 CARD_EXPIRED");
+        assertStatus(Status.Code.FAILED_PRECONDITION, () -> cards().chargeSavedCard(charge("client-7", id)));
+        sql.update("UPDATE checkout.saved_cards SET expiry = '2612'");
+        Bank.authenticate = Bank::challenge;
+        var pending = saved(page, id, false);
+        cards().deleteSavedCard(DeleteSavedCardRequest.newBuilder().setProcessingMerchantId("M-1").setCustomerId("client-7").setCardId(id).build());
+        assertThat(ok(post(page + "/complete", "{}", secret(pending))).path("step").stringValue()).isEqualTo("OPEN");
+        assertThat(sql.queryForObject("SELECT count(*) FROM checkout.attempts WHERE sealed IS NOT NULL", Integer.class)).isZero();
+        assertThat(Bank.CHARGES).isEmpty();
+    }
+
+    @Test void expiredMerchantOrderCanRecoverAReceiptButCannotStartACharge() throws Exception {
+        var id = saveForLater();
+        var request = charge("client-7", id);
+        var receipt = cards().chargeSavedCard(request);
+        org.awaitility.Awaitility.await().until(() -> sql.queryForObject("SELECT count(*) FROM checkout.sessions WHERE kind = 'MERCHANT' AND state = 'PAID'", Integer.class) == 1);
+        now = NOON.plusSeconds(3600);
+        assertThat(cards().chargeSavedCard(request)).isEqualTo(receipt);
+        assertStatus(Status.Code.FAILED_PRECONDITION, () -> cards().chargeSavedCard(charge("client-7", id)));
+        assertThat(sql.queryForObject("SELECT count(*) FROM checkout.sessions WHERE kind = 'MERCHANT'", Integer.class)).isEqualTo(1);
+        assertThat(Bank.CHARGES).hasSize(1);
+    }
+
     @Test void keepsACardOnlyWithPermissionAndChargesItLater(CapturedOutput output) throws Exception {
         var customer = order().toBuilder().setCustomerId("client-7").build(); var page = page(acquiring().openCheckout(customer));
         assertThat(state(page).path("customer").booleanValue()).isTrue(); assertThat(state(page).path("cards").isEmpty()).isTrue();
@@ -241,6 +431,10 @@ class CheckoutIntegrationTest {
         assertThat(cards("client-7")).isEmpty(); assertThat(error(saved(fourth, id, false))).isEqualTo("404 CARD_NOT_FOUND"); assertStatus(Status.Code.NOT_FOUND, () -> cards().chargeSavedCard(charge("client-7", id)));
         Bank.forgetDown = true; assertThat(savedCards.forgetNext()).isFalse(); Bank.forgetDown = false; assertThat(savedCards.forgetNext()).isTrue(); assertThat(savedCards.forgetNext()).isFalse();
         assertThat(Bank.FORGOTTEN).containsExactly("bank-token-77"); assertThat(sql.queryForObject("SELECT count(*) FROM checkout.saved_cards WHERE token IS NOT NULL", Integer.class)).isZero();
+        assertThat(sql.queryForObject("""
+                SELECT count(*) FROM checkout.saved_cards WHERE state='DELETED' AND forgotten_at IS NOT NULL
+                  AND token_hash IS NULL AND customer_id IS NULL AND masked_number IS NULL AND expiry IS NULL
+                  AND scheme IS NULL AND key_id IS NULL AND consent_attempt_id IS NOT NULL""", Integer.class)).isEqualTo(1);
         assertNoCardAnywhere(output); assertThat(output.getAll()).doesNotContain("bank-token-77");
     }
 
@@ -255,6 +449,8 @@ class CheckoutIntegrationTest {
     }
 
     @Test void walletsAreOpenedByTheBank(CapturedOutput output) throws Exception {
+        assertThatThrownBy(() -> new ua.obs.checkout.domain.BankToken(VISA, "444433******1111", "VISA", true))
+                .isInstanceOf(ua.obs.checkout.domain.CheckoutProblem.class).hasMessage("INVALID_CARD_HOST_RESPONSE");
         var page = page(acquiring().openCheckout(order())); var wallets = state(page).path("wallets");
         assertThat(wallets.path("google").path("environment").stringValue()).isEqualTo("TEST"); assertThat(wallets.path("apple").booleanValue()).isTrue(); assertThat(wallets.path("schemes").toString()).isEqualTo("[\"MASTERCARD\",\"VISA\"]");
         org.mockito.Mockito.when(apple.start("Крамниця")).thenReturn("{\"session\":1}");
@@ -399,6 +595,11 @@ class CheckoutIntegrationTest {
         for (var wrong : List.of(refund.toBuilder().setProcessingMerchantId("M-2"), refund.toBuilder().setAmountMinor(10_051), refund.toBuilder().setCurrency("USD"))) assertThat(acquiring().submitRefund(wrong.build()).getCode()).isEqualTo("REFUND_MISMATCH");
         acquiring().submitRefund(refund.toBuilder().setProcessingPaymentId("POS-1").build()); assertThat(Bank.REFUNDS).as("a terminal payment goes straight to the host").hasSize(2);
         Bank.refund = call -> null; assertStatus(Status.Code.UNAVAILABLE, () -> acquiring().submitRefund(refund));
+        // Only the card host says what became of a refund: a lost answer never turns into a proof here.
+        var lookup = LookupRefundRequest.newBuilder().setRefundId(refund.getRefundId()).setProcessingMerchantId("M-1").setProcessingPaymentId(opened.getProcessingPaymentId()).setContentHash("a".repeat(64)).build();
+        Bank.refundLookup = call -> LookupRefundResponse.newBuilder().setRefundId(call.getRefundId()).setContentHash(call.getContentHash()).setStatus(RefundLookupStatus.REFUND_LOOKUP_STATUS_NOT_ACCEPTED).build();
+        assertThat(acquiring().lookupRefund(lookup)).isEqualTo(Bank.refundLookup.apply(lookup));
+        Bank.refundLookup = call -> null; assertStatus(Status.Code.UNAVAILABLE, () -> acquiring().lookupRefund(lookup));
 
         var reversal = ReportReversalRequest.newBuilder().setProcessingPaymentId(opened.getProcessingPaymentId()).build();
         assertStatus(Status.Code.PERMISSION_DENIED, () -> CardHostEventServiceGrpc.newBlockingStub(channel(tls.acquiring)).reportReversal(reversal));

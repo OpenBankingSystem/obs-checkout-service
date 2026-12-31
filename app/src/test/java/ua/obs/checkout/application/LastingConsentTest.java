@@ -34,11 +34,11 @@ class LastingConsentTest {
         when(store.latest(any())).thenAnswer(call -> Optional.ofNullable(last[0])); when(store.attempt(any())).thenAnswer(call -> Optional.of(last[0]));
         when(store.insert(any(Attempt.class))).thenAnswer(call -> {
             Attempt a = call.getArgument(0);
-            return last[0] = new Attempt(UUID.randomUUID(), a.sessionId(), a.state(), a.maskedNumber(), a.scheme(), null, null, null, null, null, null, null, a.createdAt(), a.dueAt(), a.save(), a.savedCardId(), a.clientHash());
+            return last[0] = new Attempt(UUID.randomUUID(), a.sessionId(), a.state(), a.maskedNumber(), a.scheme(), null, null, null, null, null, null, a.createdAt(), a.dueAt(), a.save(), a.savedCardId(), a.clientHash());
         });
         doAnswer(call -> last[0] = call.getArgument(0)).when(store).update(any(Attempt.class));
-        var secure = mock(ThreeDSecure.class); when(secure.prepare(any(), any(), any())).thenThrow(CheckoutProblem.unavailable("DOWN")); var links = mock(Links.class); when(links.hash(any())).thenReturn("h"); when(links.client(any())).thenReturn("c");
-        var checkouts = new Checkouts(store, secure, host, mock(CardSeal.class), links, new CheckoutProperties("https://pay.test", Set.of("VISA"), 5, 30, true), TransactionOperations.withoutTransaction(), Clock.fixed(NOW, ZoneOffset.UTC));
+        var secure = mock(ThreeDSecure.class); when(secure.prepare(any(), any(), any())).thenThrow(CheckoutProblem.unavailable("THREE_D_SECURE_UNAVAILABLE")); var links = mock(Links.class); when(links.hash(any())).thenReturn("h"); when(links.client(any())).thenReturn("c");
+        var checkouts = new Checkouts(store, secure, host, mock(CardSeal.class), links, new CheckoutProperties("https://pay.test", Set.of("VISA"), 5, 30, true), TransactionOperations.withoutTransaction(), Clock.fixed(NOW, ZoneOffset.UTC), mock(PendingCards.class));
         checkouts.pay("A".repeat(43), new Card("4444333322221111", YearMonth.of(2028, 12), "123"), save, new Browser("*/*", "test", "203.0.113.5", "uk", 24, 1, 1, 0));
         return last[0];
     }

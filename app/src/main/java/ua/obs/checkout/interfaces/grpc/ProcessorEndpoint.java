@@ -40,6 +40,12 @@ public class ProcessorEndpoint extends AcquiringProcessorGrpc.AcquiringProcessor
             }
         });
     }
+    @Override public void lookupRefund(LookupRefundRequest r, StreamObserver<LookupRefundResponse> observer) {
+        Calls.respond(observer, () -> {
+            try { return LookupRefundResponse.parseFrom(events.findRefund(r.toByteArray())); }
+            catch (InvalidProtocolBufferException broken) { throw CheckoutProblem.unavailable("CARD_HOST_UNAVAILABLE"); }
+        });
+    }
     static UUID uuid(String value) {
         try { var id = UUID.fromString(value); if (id.toString().equals(value)) return id; } catch (IllegalArgumentException malformed) { /* reported below */ }
         throw CheckoutProblem.invalid("INVALID_IDENTIFIER");

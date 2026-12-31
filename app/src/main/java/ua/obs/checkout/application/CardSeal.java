@@ -4,9 +4,11 @@ import java.util.Optional;
 import java.util.UUID;
 import ua.obs.checkout.domain.Funding;
 
-/** Half of the key stays in the buyer's browser, so neither a copy of the database nor the service alone opens the card. */
+/** The temporary ciphertext lives only in memory. Its random secret stays in the buyer's browser. */
 public interface CardSeal {
-    record Sealed(byte[] content, String browserSecret) { }
+    record Sealed(byte[] content, String browserSecret) {
+        @Override public String toString() { return "Sealed[redacted]"; }
+    }
     Sealed seal(UUID attemptId, Funding card);
     /** Empty for a wrong browser. */
     Optional<Funding> open(UUID attemptId, byte[] content, String browserSecret);

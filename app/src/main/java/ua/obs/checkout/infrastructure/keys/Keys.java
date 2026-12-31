@@ -7,7 +7,13 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 /** Separate keys for page links and for cards. */
 @ConfigurationProperties("checkout.keys")
 record Keys(String link, String card, String previousCard) {
-    Keys { if (Arrays.equals(bytes(link), bytes(card))) throw new IllegalArgumentException("checkout.keys must differ"); }
+    Keys {
+        var links = bytes(link);
+        var current = bytes(card);
+        var prior = previousCard == null || previousCard.isBlank() ? null : bytes(previousCard);
+        if (Arrays.equals(links, current) || Arrays.equals(links, prior) || Arrays.equals(current, prior))
+            throw new IllegalArgumentException("checkout.keys must differ");
+    }
     byte[] linkKey() { return bytes(link); }
     byte[] cardKey() { return bytes(card); }
     /** Only while saved cards are moved to a new key; null otherwise. */

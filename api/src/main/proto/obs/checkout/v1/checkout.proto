@@ -33,6 +33,8 @@ service CardHost {
   rpc ForgetCard(ForgetCardRequest) returns (ForgetCardResponse);
   // The signed refund exactly as obs-acquiring-service sent it.
   rpc SubmitRefund(obs.acquiring.v1.SubmitRefundRequest) returns (obs.acquiring.v1.SubmitRefundResponse);
+  // Asked when the answer to SubmitRefund was lost. Read-only. NOT_ACCEPTED also guarantees that a delayed request will not be carried out.
+  rpc LookupRefund(obs.acquiring.v1.LookupRefundRequest) returns (obs.acquiring.v1.LookupRefundResponse);
 }
 
 // Implemented by obs-checkout-service for the card host. Refunds, settlements and terminals are reported to obs-acquiring-service.

@@ -7,6 +7,7 @@ import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
+import ua.obs.acquiring.api.v1.LookupRefundRequest;
 import ua.obs.acquiring.api.v1.SubmitRefundRequest;
 import ua.obs.checkout.api.v1.*;
 import ua.obs.checkout.application.CardHost;
@@ -55,14 +56,14 @@ class GrpcCardHost implements CardHost {
         return switch (r.getOutcome()) {
             // The money is taken even if the details are unusable, so only they are dropped.
             case AUTHORIZATION_OUTCOME_APPROVED -> new Charge(Charge.Outcome.APPROVED, detail(code), detail(rrn), null, kept(r));
-            case AUTHORIZATION_OUTCOME_DECLINED -> new Charge(Charge.Outcome.DECLINED, null, null, Texts.code(r.getDeclineCode()) ? r.getDeclineCode() : "DECLINED_BY_BANK", null);
+            case AUTHORIZATION_OUTCOME_DECLINED -> new Charge(Charge.Outcome.DECLINED, null, null, Texts.declineCode(r.getDeclineCode()), null);
             case AUTHORIZATION_OUTCOME_NOT_FOUND -> new Charge(Charge.Outcome.NOT_FOUND, null, null, null, null);
             case AUTHORIZATION_OUTCOME_PENDING, AUTHORIZATION_OUTCOME_UNSPECIFIED, UNRECOGNIZED -> Charge.PENDING;
         };
     }
     private static Charge.Kept kept(AuthorizationResult r) {
         var card = r.getSavedCard();
-        return r.hasSavedCard() && Texts.token(card.getToken(), 256) && card.getExpiry().matches("[0-9]{2}(0[1-9]|1[0-2])") ? new Charge.Kept(card.getToken(), card.getExpiry()) : null;
+        return r.hasSavedCard() && Texts.savedToken(card.getToken()) && card.getExpiry().matches("[0-9]{2}(0[1-9]|1[0-2])") ? new Charge.Kept(card.getToken(), card.getExpiry()) : null;
     }
     @Override public Optional<BankToken> open(Wallet wallet, String walletToken, Order order) {
         try {
@@ -87,6 +88,14 @@ class GrpcCardHost implements CardHost {
                 case INVALID_ARGUMENT, FAILED_PRECONDITION, OUT_OF_RANGE -> CheckoutProblem.unprocessable("CARD_HOST_REJECTED");
                 default -> CheckoutProblem.unavailable("CARD_HOST_UNAVAILABLE");
             };
+        }
+    }
+    @Override public byte[] findRefund(byte[] request) {
+        try { return channels.within(client()).lookupRefund(LookupRefundRequest.parseFrom(request)).toByteArray(); }
+        catch (InvalidProtocolBufferException impossible) { throw CheckoutProblem.invalid("INVALID_REFUND"); }
+        catch (StatusRuntimeException error) {
+            LOG.warn("Refund is still unknown: {}", error.getStatus().getCode());
+            throw CheckoutProblem.unavailable("CARD_HOST_UNAVAILABLE");
         }
     }
     private CardHostGrpc.CardHostBlockingStub client() { return CardHostGrpc.newBlockingStub(channels.cardHost); }

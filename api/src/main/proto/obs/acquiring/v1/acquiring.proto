@@ -15,6 +15,9 @@ service AcquiringProcessor {
   // Opens the page where the buyer enters the card and passes 3-D Secure. Repeating a payment_id returns the same page.
   rpc OpenCheckout(OpenCheckoutRequest) returns (OpenCheckoutResponse);
   rpc SubmitRefund(SubmitRefundRequest) returns (SubmitRefundResponse);
+  // What became of an earlier SubmitRefund whose answer was lost. Read-only: never returns or reserves money.
+  // Required: without it a lost answer is never resolved automatically.
+  rpc LookupRefund(LookupRefundRequest) returns (LookupRefundResponse);
 }
 
 // Cards that buyers have let a shop keep. A processing that keeps no cards does not implement it.
@@ -136,8 +139,35 @@ message SubmitRefundResponse {
   string processing_refund_id = 2;
   // Required for a definitive rejection.
   string code = 3;
-  // False without acceptance guarantees that no money was returned. An unknown outcome must be retryable.
+  // False without acceptance guarantees that no money was returned. An unknown outcome must be retryable;
+  // LookupRefund is then asked before the refund is submitted again.
   bool retryable = 4;
+}
+message LookupRefundRequest {
+  string refund_id = 1;
+  string processing_merchant_id = 2;
+  string processing_payment_id = 3;
+  // From SubmitRefundRequest.
+  string content_hash = 4;
+}
+enum RefundLookupStatus {
+  // Not known, not decided yet, or no record that proves anything. The service asks again later.
+  REFUND_LOOKUP_STATUS_UNKNOWN = 0;
+  REFUND_LOOKUP_STATUS_ACCEPTED = 1;
+  // Proof that the refund was not taken, including every attempt still on its way. Only this permits another submission.
+  REFUND_LOOKUP_STATUS_NOT_ACCEPTED = 2;
+  // Definitive rejection. The refund is never submitted again.
+  REFUND_LOOKUP_STATUS_REJECTED = 3;
+}
+message LookupRefundResponse {
+  // Both repeat the request; an answer about anything else is ignored.
+  string refund_id = 1;
+  string content_hash = 2;
+  RefundLookupStatus status = 3;
+  // Only for ACCEPTED.
+  string processing_refund_id = 4;
+  // Only for REJECTED: UPPER_SNAKE_CASE code, at most 64 characters.
+  string code = 5;
 }
 
 enum Channel {
@@ -202,6 +232,9 @@ message ReportRefundRequest {
   // Empty when the money was returned, otherwise the UPPER_SNAKE_CASE reason of the rejection.
   string rejection_code = 6;
   google.protobuf.Timestamp occurred_at = 7;
+  // From SubmitRefundRequest. Lets the result be recorded when the answer to the submission was lost; without it the
+  // service answers ABORTED until a lookup has confirmed the acceptance.
+  optional string content_hash = 8;
 }
 message ReportRefundResponse { string refund_id = 1; }
 

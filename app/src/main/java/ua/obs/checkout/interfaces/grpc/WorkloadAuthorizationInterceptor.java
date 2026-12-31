@@ -65,8 +65,10 @@ public class WorkloadAuthorizationInterceptor implements ServerInterceptor {
             if (sans == null) return null;
             Set<String> identities = new HashSet<>();
             for (var san : sans) {
-                if (san.size() == 2 && Integer.valueOf(6).equals(san.getFirst())
-                        && san.get(1) instanceof String uri && uri.startsWith("spiffe://") && uri.length() <= 512) identities.add(uri);
+                if (san.isEmpty() || !Integer.valueOf(6).equals(san.getFirst())) continue;
+                if (san.size() != 2 || !(san.get(1) instanceof String uri) || !uri.startsWith("spiffe://") || uri.length() > 512)
+                    return null;
+                identities.add(uri);
             }
             // Reject ambiguous workload certificates rather than choose a principal.
             return identities.size() == 1 ? identities.iterator().next() : null;
